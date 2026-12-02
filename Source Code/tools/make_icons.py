@@ -1,7 +1,8 @@
 """Draws the two app icons as multi-size .ico files: a plain gray rounded tile (own design, not the Rust logo)
 with one flat glyph: a folder (Rust File Explorer) or three bars (Rust Task Manager). Minimal: no lines, no shine.
 Usage: python tools/make_icons.py [light|graphite]
-  -> installer/wfiles.ico, installer/wintask.ico (+ copies in app/assets, fm/assets), design/build/icons-v3.png"""
+  -> installer/wintask.ico (+ a copy in app/assets), design/build/icons-v3.png (Rust File Explorer, with the folder
+  icon, now lives in its own repo, rust-file-explorer; its glyph stays here for the side-by-side preview)"""
 import os
 import shutil
 import sys
@@ -71,12 +72,11 @@ def sheet():
 
 
 shade = sys.argv[1] if len(sys.argv) > 1 else "light"
-for name, fn in [("wfiles", explorer), ("wintask", taskman)]:
+for name, fn in [("wintask", taskman)]:
     small = fn(shade).resize((256, 256), Image.LANCZOS)
     out = os.path.join(SRC, "installer", f"{name}.ico")
     small.save(out, sizes=SIZES)
-    pkg = "fm" if name == "wfiles" else "app"
-    shutil.copy(out, os.path.join(SRC, pkg, "assets", f"{name}.ico"))
+    shutil.copy(out, os.path.join(SRC, "app", "assets", f"{name}.ico"))
     small.save(os.path.join(SRC, "installer", f"{name}-preview.png"))
     print(out, os.path.getsize(out))
 prev = os.path.join(SRC, "design", "build", "icons-v3.png")

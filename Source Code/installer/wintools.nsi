@@ -1,4 +1,4 @@
-; Installer for Rust Task Manager / Rust File Explorer (one per app): per-user, no admin, Start menu shortcut, uninstaller.
+; Installer for Rust Task Manager: per-user, no admin, Start menu shortcut, uninstaller.
 ; OLDEXE / OLDNAME: the 0.1.0 names (Win Tools ...). An upgrade removes that copy; files still in use go at the next restart.
 ; "Set as default" is NOT done here: it stays a button inside the app that the user clicks.
 ; Built by tools\release.ps1, which passes: APPID, APPNAME, EXE, CLI, ICON, VERSION, STAGE, OUTFILE.
@@ -59,17 +59,6 @@ FunctionEnd
 Section "${APPNAME}"
   ReadRegStr $R0 HKCU "Software\${APPID}" "InstallDir"
   SetOutPath "$INSTDIR"
-!ifdef HELPER
-  ; the Win+E helper (Rust File Explorer): the running copy stops through its own --quit, the new one starts below
-  IfFileExists "$INSTDIR\${HELPER}" 0 +3
-  nsExec::Exec '"$INSTDIR\${HELPER}" --quit'
-  Sleep 300
-  Delete "$INSTDIR\${HELPER}.old"
-  IfFileExists "$INSTDIR\${HELPER}" 0 +2
-  Rename "$INSTDIR\${HELPER}" "$INSTDIR\${HELPER}.old"
-  File "${STAGE}\${HELPER}"
-  Delete /REBOOTOK "$INSTDIR\${HELPER}.old"
-!endif
   ; an older copy may be open: a running exe cannot be overwritten, but it can be renamed. Move it aside so the new
   ; files always land; the old copies are deleted now if free, else at the next restart.
   Delete "$INSTDIR\${EXE}.old"
@@ -99,12 +88,6 @@ Section "${APPNAME}"
   WriteRegStr HKCU "${UNINST}" "InstallLocation" "$INSTDIR"
   WriteRegDWORD HKCU "${UNINST}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINST}" "NoRepair" 1
-!ifdef HELPER
-  ; Win+E was given to Rust File Explorer ("Set as default"): start the new helper now
-  ReadRegStr $R2 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "RustFileExplorerWinE"
-  StrCmp $R2 "" +2
-  Exec '"$INSTDIR\${HELPER}"'
-!endif
 
 !ifdef OLDEXE
   ; 0.1.0 used another exe name and folder: remove that copy (an open window is left alone; in-use files go on restart)
@@ -121,41 +104,10 @@ Section "${APPNAME}"
 !endif
 SectionEnd
 
-!ifdef EVERYTHING
-; Everything (voidtools, MIT) gives Rust File Explorer instant whole-PC search and folder sizes.
-; Installed only when no Everything is found. Its own setup asks for administrator rights (it installs a service).
-Section "Everything search (voidtools)"
-  ReadRegStr $R1 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Everything" "UninstallString"
-  StrCmp $R1 "" 0 ev_done
-  SetRegView 64
-  ReadRegStr $R1 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Everything" "UninstallString"
-  SetRegView 32
-  StrCmp $R1 "" 0 ev_done
-  IfFileExists "$PROGRAMFILES64\Everything\Everything.exe" ev_done
-  IfFileExists "$PROGRAMFILES32\Everything\Everything.exe" ev_done
-  IfFileExists "$LOCALAPPDATA\Programs\Everything\Everything.exe" ev_done
-  InitPluginsDir
-  File "/oname=$PLUGINSDIR\EverythingSetup.exe" "${EVERYTHING}"
-  DetailPrint "Installing Everything search (voidtools)..."
-  ; ShellExecute so Windows shows the UAC prompt (a plain Exec of an elevated setup fails)
-  ExecShellWait "open" "$PLUGINSDIR\EverythingSetup.exe" "/S"
-  IfFileExists "$PROGRAMFILES64\Everything\Everything.exe" 0 ev_done
-  Exec '"$PROGRAMFILES64\Everything\Everything.exe" -startup'
-  ev_done:
-SectionEnd
-!endif
-
 Section "Uninstall"
   ; ask the open window to quit through its own CLI (no taskkill by name)
   nsExec::Exec '"$INSTDIR\${CLI}" gui quit'
   Sleep 400
-!ifdef HELPER
-  nsExec::Exec '"$INSTDIR\${HELPER}" --quit'
-  Sleep 300
-  Delete "$INSTDIR\${HELPER}"
-  Delete "$INSTDIR\${HELPER}.old"
-  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "RustFileExplorerWinE"
-!endif
   Delete "$INSTDIR\${EXE}"
   Delete "$INSTDIR\${CLI}"
   Delete "$INSTDIR\${EXE}.old"
