@@ -1,9 +1,12 @@
 //! Window settings (%LOCALAPPDATA%\WinTools\taskman.json) and the "default Task Manager" switch.
 //! The switch writes HKLM\...\Image File Execution Options\taskmgr.exe  Debugger = "<path to RustTaskManager.exe>".
+//! That machine-wide key never points into the user's folder: the helper first copies the exe to
+//! %ProgramFiles%\Rust Task Manager\ (the copy is a complete Task Manager of its own version).
 //! It needs admin rights, so the window starts an elevated copy of itself (`RustTaskManager.exe --set-default` or
 //! `--restore-default`) through ShellExecute "runas", and only when the user clicks the button.
 use crate::sys::wide;
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 use windows::Win32::System::Registry::*;
 use windows::core::PCWSTR;
 
@@ -231,11 +234,124 @@ pub fn is_default() -> bool {
     crate::reg::read_string(crate::reg::HKLM, IFEO, "Debugger").map(|d| { let d = d.to_lowercase(); d.contains("rusttaskmanager") || d.contains("wintask") }).unwrap_or(false)
 }
 
+// ------------------------------------------------------------------------- the copy the machine-wide key points at
+const APP_KEY: &str = r"Software\com.sajjad.wintools.taskman";
+const COPY_DIR: &str = "Rust Task Manager";
+const EXE: &str = "RustTaskManager.exe";
+
+/// %ProgramFiles%\Rust Task Manager\RustTaskManager.exe (the folder asked from Windows, not from the environment).
+fn copy_path() -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    unsafe {
+        let p = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        Some(PathBuf::from(s?).join(COPY_DIR).join(EXE))
+    }
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+}
+
+/// "a.b.c" from the exe's version resource.
+fn file_version(path: &Path) -> Option<String> {
+    use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW};
+    let p = wide(&path.display().to_string());
+    unsafe {
+        let size = GetFileVersionInfoSizeW(PCWSTR(p.as_ptr()), None);
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(PCWSTR(p.as_ptr()), Some(0), size, data.as_mut_ptr() as *mut _).ok()?;
+        let mut info: *mut core::ffi::c_void = std::ptr::null_mut();
+        let mut n = 0u32;
+        let root = wide("\\");
+        if !VerQueryValueW(data.as_ptr() as *const _, PCWSTR(root.as_ptr()), &mut info, &mut n).as_bool() || (n as usize) < size_of::<VS_FIXEDFILEINFO>() {
+            return None;
+        }
+        let v = std::ptr::read_unaligned(info as *const VS_FIXEDFILEINFO);
+        Some(format!("{}.{}.{}", v.dwFileVersionMS >> 16, v.dwFileVersionMS & 0xFFFF, v.dwFileVersionLS >> 16))
+    }
+}
+
+/// The newest Task Manager at hand: this exe, or the installed one when that is newer (this one may be the copy).
+fn newest() -> Option<(PathBuf, String)> {
+    let own = (std::env::current_exe().ok()?, env!("CARGO_PKG_VERSION").to_string());
+    let installed = crate::reg::read_string(crate::reg::HKCU, APP_KEY, "InstallDir").map(|d| PathBuf::from(d).join(EXE));
+    match installed.and_then(|p| file_version(&p).map(|v| (p, v))) {
+        Some(i) if crate::update::newer(&i.1, &own.1) => Some(i),
+        _ => Some(own),
+    }
+}
+
+/// The version the update check compares with: the copy counts the installed app's version when that is newer.
+pub fn app_version() -> String {
+    let in_copy = std::env::current_exe().ok().zip(copy_path()).is_some_and(|(a, b)| same_file(&a, &b));
+    newest().filter(|_| in_copy).map(|n| n.1).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
+/// What the existing "default" setting needs: "Repair" (our key points at another file than the copy, as older
+/// versions wrote it, or the copy is gone), "Update the default" (the copy is older than this app), or nothing.
+pub fn default_fix() -> Option<&'static str> {
+    if !is_default() {
+        return None;
+    }
+    let value = crate::reg::read_string(crate::reg::HKLM, IFEO, "Debugger")?;
+    let copy = copy_path()?;
+    if !same_file(Path::new(value.trim().trim_matches('"')), &copy) || !copy.is_file() {
+        return Some("Repair");
+    }
+    crate::update::newer(&newest()?.1, &file_version(&copy)?).then_some("Update the default")
+}
+
+fn remove_at_restart(p: &Path) {
+    use windows::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
+    let w = wide(&p.display().to_string());
+    unsafe {
+        let _ = MoveFileExW(PCWSTR(w.as_ptr()), PCWSTR::null(), MOVEFILE_DELAY_UNTIL_REBOOT);
+    }
+}
+
+/// Remove a file of ours; one that is running is renamed aside and goes at the next restart.
+fn remove_copy(p: &Path) {
+    if !p.exists() || std::fs::remove_file(p).is_ok() {
+        return;
+    }
+    let aside = p.with_extension(format!("{}.old", std::process::id()));
+    let p = if std::fs::rename(p, &aside).is_ok() { aside } else { p.to_path_buf() };
+    remove_at_restart(&p);
+}
+
+/// Put this exe in Program Files; returns where.
+fn install_copy() -> Option<PathBuf> {
+    let from = std::env::current_exe().ok()?;
+    let to = copy_path()?;
+    if same_file(&from, &to) {
+        return Some(to);
+    }
+    std::fs::create_dir_all(to.parent()?).ok()?;
+    let old = to.with_extension("old");
+    remove_copy(&old);
+    // the copy may be open: a running exe cannot be overwritten, but it can be renamed
+    let moved = std::fs::rename(&to, &old).is_ok();
+    if std::fs::copy(&from, &to).is_err() {
+        if moved {
+            let _ = std::fs::rename(&old, &to);
+        }
+        return None;
+    }
+    remove_copy(&old);
+    Some(to)
+}
+
 /// Start the elevated helper. Windows shows the UAC prompt; returns false when it could not start (or was declined).
 pub fn launch_helper(hwnd: windows::Win32::Foundation::HWND, set: bool) -> bool {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
-    let Ok(exe) = std::env::current_exe() else { return false };
+    let Some(exe) = (if set { newest().map(|n| n.0) } else { std::env::current_exe().ok() }) else { return false };
     let exe = wide(&exe.display().to_string());
     let args = wide(if set { "--set-default" } else { "--restore-default" });
     let verb = wide("runas");
@@ -304,7 +420,7 @@ pub fn run_helper(set: bool) -> i32 {
     let name = wide("Debugger");
     unsafe {
         if set {
-            let Ok(exe) = std::env::current_exe() else { return 2 };
+            let Some(exe) = install_copy() else { return 2 };
             let val = wide(&format!("\"{}\"", exe.display()));
             let mut hk = HKEY::default();
             if RegCreateKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(key.as_ptr()), None, PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, None, &mut hk, None).is_err() {
@@ -315,9 +431,25 @@ pub fn run_helper(set: bool) -> i32 {
             let _ = RegCloseKey(hk);
             if r.is_err() { 4 } else { 0 }
         } else {
-            let r = RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()));
-            // already gone counts as done
-            if r.is_ok() || r.0 == 2 { 0 } else { 5 }
+            // a key another program wrote since then is left alone
+            if is_default() || crate::reg::read_string(crate::reg::HKLM, IFEO, "Debugger").is_none() {
+                let r = RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()));
+                // already gone counts as done
+                if !(r.is_ok() || r.0 == 2) {
+                    return 5;
+                }
+            }
+            if let Some(copy) = copy_path() {
+                remove_copy(&copy);
+                remove_copy(&copy.with_extension("old"));
+                if let Some(dir) = copy.parent()
+                    && dir.exists()
+                    && std::fs::remove_dir(dir).is_err()
+                {
+                    remove_at_restart(dir);
+                }
+            }
+            0
         }
     }
 }

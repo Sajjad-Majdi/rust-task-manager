@@ -434,6 +434,8 @@ pub struct App {
     /// the window runs as administrator (it can read every process)
     pub elevated: bool,
     pub is_default: bool,
+    /// see prefs::default_fix
+    pub default_fix: Option<&'static str>,
     /// set while painting a screenshot: animations show their end state
     pub shooting: bool,
     pub list_rect: Rect,
@@ -2101,6 +2103,7 @@ impl App {
         }
         if p == 2 {
             self.is_default = prefs::is_default();
+            self.default_fix = prefs::default_fix();
             self.ai_on = crate::ai::enabled();
             self.key_saved = crate::ai::has_key();
         }
@@ -4028,6 +4031,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 } else if wp.0 == TIMER_TICK {
                     let _ = KillTimer(Some(hwnd), TIMER_TICK);
                     app.is_default = prefs::is_default();
+                    app.default_fix = prefs::default_fix();
                     app.invalidate();
                 }
                 LRESULT(0)
@@ -4333,6 +4337,7 @@ pub fn run(software: bool) -> i32 {
             key_out: Arc::new(Mutex::new(None)),
             shift: false,
             is_default: false,
+            default_fix: None,
             shooting: false,
             list_rect: Rect::default(),
             pane_rect: Rect::default(),
@@ -4380,6 +4385,7 @@ pub fn run(software: bool) -> i32 {
         (*ptr).ai_on = crate::ai::enabled();
         (*ptr).key_saved = crate::ai::has_key();
         (*ptr).is_default = prefs::is_default();
+        (*ptr).default_fix = prefs::default_fix();
         // after start-up settles, give back pages that were only needed to start (fonts, first samples)
         SetTimer(Some(hwnd), TIMER_TRIM, 4000, None);
         let mut msg = MSG::default();

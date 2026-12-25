@@ -472,7 +472,8 @@ impl App {
         // edge, then short labels; only a very narrow card stacks them (both full width)
         let edge = lx + lw - 16.0;
         let mut pick = None;
-        for (set_l, res_l) in [("Set as default Task Manager", "Restore Windows Task Manager"), ("Set as default", "Restore Windows")] {
+        let fix = self.default_fix;
+        for (set_l, res_l) in [(fix.unwrap_or("Set as default Task Manager"), "Restore Windows Task Manager"), (fix.unwrap_or("Set as default"), "Restore Windows")] {
             let (sw, rw) = (self.btn_w(set_l, 0xEA18, false), self.btn_w(res_l, 0, false));
             for bx in [lx + 48.0, lx + 16.0] {
                 if pick.is_none() && bx + sw + 14.0 + rw <= edge {
@@ -481,16 +482,21 @@ impl App {
             }
         }
         let one_row = pick.is_some();
-        let (set_l, res_l, sw, rw, bx) = pick.unwrap_or(("Set as default", "Restore Windows", lw - 32.0, lw - 32.0, lx + 16.0));
+        let (set_l, res_l, sw, rw, bx) = pick.unwrap_or((fix.unwrap_or("Set as default"), "Restore Windows", lw - 32.0, lw - 32.0, lx + 16.0));
         let card = Rect::new(lx, y, lw, 64.0 + 52.0 + if one_row { 0.0 } else { 42.0 });
         self.gfx.card(card, 8.0, t.card, t.card_s);
         self.gfx.glyph(0xE7EF, Rect::new(lx + 16.0, y, 18.0, 64.0), 16.0, t.t1);
         self.gfx.text("Default Task Manager", Rect::new(lx + 48.0, y + 13.0, lw - 64.0, 18.0), Font::Ui, 13.0, 400, Align::Left, t.t1);
-        let now = if self.is_default { "Now: Rust Task Manager" } else { "Now: Windows Task Manager" };
+        let now = match fix {
+            Some("Repair") => "Now: Rust Task Manager (needs repair)",
+            Some(_) => "Now: Rust Task Manager (an older version)",
+            None if self.is_default => "Now: Rust Task Manager",
+            None => "Now: Windows Task Manager",
+        };
         self.gfx.text(now, Rect::new(lx + 48.0, y + 32.0, lw - 64.0, 16.0), Font::Ui, 12.0, 400, Align::Left, t.t2);
         self.gfx.hline(lx + 1.0, lx + lw - 1.0, y + 64.0, t.line);
         let by = y + 64.0 + 10.0;
-        self.button(Rect::new(bx, by, sw, 32.0), set_l, 0xEA18, Btn::Accent, false, !self.is_default, Hit::SetDefault);
+        self.button(Rect::new(bx, by, sw, 32.0), set_l, 0xEA18, Btn::Accent, false, !self.is_default || fix.is_some(), Hit::SetDefault);
         let (rx0, ry0) = if one_row { (bx + sw + 14.0, by) } else { (bx, by + 42.0) };
         self.button(Rect::new(rx0, ry0, rw, 32.0), res_l, 0, Btn::Std, false, self.is_default, Hit::RestoreDefault);
         y = card.b();

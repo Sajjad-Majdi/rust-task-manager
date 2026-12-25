@@ -55,7 +55,7 @@ impl App {
             std::thread::sleep(Duration::from_secs(6));
             loop {
                 // a failed check (offline, filtered) stays silent; the next one runs later
-                if let Ok(Some(o)) = update::check(KEY, env!("CARGO_PKG_VERSION"), false) {
+                if let Ok(Some(o)) = update::check(KEY, &super::prefs::app_version(), false) {
                     let mut g = st.lock().unwrap();
                     if !matches!(g.as_ref().map(|u| &u.phase), Some(Phase::Down(_))) {
                         *g = Some(Upd { offer: o, phase: Phase::Offer, at: Instant::now() });
@@ -79,7 +79,7 @@ impl App {
         *self.upd_note.lock().unwrap() = Some(CHECKING.into());
         let (st, note, hw) = (self.upd.clone(), self.upd_note.clone(), self.hwnd.0 as isize);
         std::thread::spawn(move || {
-            let n = match update::check(KEY, env!("CARGO_PKG_VERSION"), true) {
+            let n = match update::check(KEY, &super::prefs::app_version(), true) {
                 Ok(Some(o)) => {
                     let v = o.version.clone();
                     let mut g = st.lock().unwrap();

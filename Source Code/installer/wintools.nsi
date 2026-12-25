@@ -126,6 +126,17 @@ Section "Uninstall"
   ; ask the open window to quit through its own CLI (no taskkill by name)
   nsExec::Exec '"$INSTDIR\${CLI}" gui quit'
   Sleep 400
+  ; "Set as default" wrote a machine-wide key: when it is ours, the app's own helper removes it and the copy in
+  ; Program Files (one UAC question; after a No the uninstall goes on and the key stays)
+  SetRegView 64
+  ReadRegStr $R0 HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe" "Debugger"
+  SetRegView 32
+  StrCmp $R0 '"$PROGRAMFILES64\Rust Task Manager\${EXE}"' ours
+  StrCmp $R0 '"$INSTDIR\${EXE}"' ours
+  StrCmp $R0 '"$INSTDIR\wintask.exe"' ours not_ours
+  ours:
+  ExecShellWait "runas" "$INSTDIR\${EXE}" "--restore-default" SW_HIDE
+  not_ours:
   Delete "$INSTDIR\${EXE}"
   Delete "$INSTDIR\${CLI}"
   Delete "$INSTDIR\${EXE}.old"
