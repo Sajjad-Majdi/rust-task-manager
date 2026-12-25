@@ -282,27 +282,125 @@ pub fn why(p: &Proc, procs: &[Proc], services: &[crate::services::Service], star
 }
 
 // ---------------------------------------------------------------------------------------------- restart
+/// What is needed to start a process again, read while it still runs.
+#[derive(Clone)]
+pub struct Relaunch {
+    pub cmd: String,
+    pub dir: String,
+    pub path: String,
+    /// it ran elevated itself, so it may start elevated again
+    pub elevated: bool,
+}
+
+const NO_NORMAL_START: &str = "Not restarted: it cannot be started without administrator rights from here";
+
+pub fn relaunch_of(pid: u32, cmd: String, dir: String, path: String) -> Relaunch {
+    Relaunch { cmd, dir, path, elevated: process_elevated(pid) }
+}
+
+/// False also when it cannot be read: the new copy then gets the normal user's rights.
+fn process_elevated(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+    use windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let mut token = HANDLE::default();
+        let mut e = TOKEN_ELEVATION::default();
+        let mut n = 0u32;
+        let ok = OpenProcessToken(p, TOKEN_QUERY, &mut token).is_ok();
+        let read = ok && GetTokenInformation(token, TokenElevation, Some(&mut e as *mut _ as *mut _), size_of::<TOKEN_ELEVATION>() as u32, &mut n).is_ok();
+        if ok {
+            let _ = CloseHandle(token);
+        }
+        let _ = CloseHandle(p);
+        read && e.TokenIsElevated != 0
+    }
+}
+
+/// A primary token with the normal user's rights: a copy of the shell's (Explorer's) token.
+fn shell_token() -> Option<windows::Win32::Foundation::HANDLE> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::*;
+    use windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid));
+        if pid == 0 || process_elevated(pid) {
+            return None;
+        }
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut token = HANDLE::default();
+        let opened = OpenProcessToken(p, TOKEN_DUPLICATE, &mut token);
+        let _ = CloseHandle(p);
+        opened.ok()?;
+        let mut primary = HANDLE::default();
+        let access = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID;
+        let made = DuplicateTokenEx(token, access, None, SecurityImpersonation, TokenPrimary, &mut primary);
+        let _ = CloseHandle(token);
+        made.ok()?;
+        Some(primary)
+    }
+}
+
+/// Would the new copy get more rights than the old one had?
+fn needs_normal_token(r: &Relaunch) -> bool {
+    !r.elevated && crate::sys::is_elevated()
+}
+
+/// Ask before ending a process: can it be started again with rights no higher than it needs?
+pub fn start_check(r: &Relaunch) -> Result<(), String> {
+    if !needs_normal_token(r) {
+        return Ok(());
+    }
+    // CreateProcessWithTokenW takes at most 1024 characters of command line
+    let token = shell_token().filter(|_| r.cmd.encode_utf16().count() < 1024).ok_or(NO_NORMAL_START)?;
+    unsafe {
+        let _ = windows::Win32::Foundation::CloseHandle(token);
+    }
+    Ok(())
+}
+
+/// Start it again; an elevated Task Manager gives a process that was not elevated the normal user's rights.
+pub fn start(r: &Relaunch) -> Result<u32, String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::*;
+    use windows::core::{PCWSTR, PWSTR};
+    let mut cmd = crate::sys::wide(&r.cmd);
+    let app = crate::sys::wide(&r.path);
+    let dir = crate::sys::wide(&r.dir);
+    let dir = if r.dir.is_empty() { PCWSTR::null() } else { PCWSTR(dir.as_ptr()) };
+    let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+    let mut pi = PROCESS_INFORMATION::default();
+    unsafe {
+        if needs_normal_token(r) {
+            let token = shell_token().ok_or(NO_NORMAL_START)?;
+            let made = CreateProcessWithTokenW(token, CREATE_PROCESS_LOGON_FLAGS(0), PCWSTR(app.as_ptr()), Some(PWSTR(cmd.as_mut_ptr())), PROCESS_CREATION_FLAGS(0), None, dir, &si, &mut pi);
+            let _ = CloseHandle(token);
+            made.map_err(|e| e.message())?;
+        } else {
+            CreateProcessW(PCWSTR(app.as_ptr()), Some(PWSTR(cmd.as_mut_ptr())), None, None, false, PROCESS_CREATION_FLAGS(0), None, dir, &si, &mut pi).map_err(|e| e.message())?;
+        }
+        let _ = CloseHandle(pi.hThread);
+        let _ = CloseHandle(pi.hProcess);
+    }
+    Ok(pi.dwProcessId)
+}
+
 /// End the process and start it again with the same command line (and the exe's folder as working dir).
 pub fn restart(pid: u32) -> Result<u32, String> {
-    use windows::Win32::System::Threading::*;
     let cmd = procs::command_line(pid).ok_or("cannot read its command line (run as administrator?)")?;
     let path = procs::image_path(pid).ok_or("cannot read its path")?;
     if path.to_lowercase().starts_with(r"c:\windows\") {
         return Err("Windows processes are not restarted this way".into());
     }
     let dir = current_dir(pid).unwrap_or_else(|| std::path::Path::new(&path).parent().map(|d| d.display().to_string()).unwrap_or_default());
+    let r = relaunch_of(pid, cmd, dir, path);
+    start_check(&r)?;
     procs::terminate(pid)?;
     std::thread::sleep(std::time::Duration::from_millis(300));
-    let mut wcmd: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
-    let wdir = crate::sys::wide(&dir);
-    let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
-    let mut pi = PROCESS_INFORMATION::default();
-    unsafe {
-        CreateProcessW(None, Some(windows::core::PWSTR(wcmd.as_mut_ptr())), None, None, false, PROCESS_CREATION_FLAGS(0), None, windows::core::PCWSTR(wdir.as_ptr()), &si, &mut pi).map_err(|e| e.message())?;
-        let _ = windows::Win32::Foundation::CloseHandle(pi.hThread);
-        let _ = windows::Win32::Foundation::CloseHandle(pi.hProcess);
-    }
-    Ok(pi.dwProcessId)
+    start(&r)
 }
 
 /// The process's current directory, read from its PEB (x64 layout: PEB+0x20 -> parameters, +0x38 = CurrentDirectory).

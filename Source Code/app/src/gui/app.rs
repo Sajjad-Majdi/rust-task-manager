@@ -5,6 +5,7 @@ use super::data::{self, Ctl, HistAnomaly, Shared, WM_DATA};
 use super::gfx::{Gfx, Rect};
 use super::model::{self, Group, Hist, SortKey};
 use super::prefs::{self, Prefs};
+use crate::insight::Relaunch;
 use super::motion;
 use super::theme::{self, Theme};
 use crate::explain::Answer;
@@ -272,7 +273,7 @@ pub struct EndJob {
     pub mem: u64,
     pub icon: String,
     pub count: usize,
-    pub relaunch: Option<(String, String)>,
+    pub relaunch: Option<Relaunch>,
     pub disable: Option<String>,
 }
 
@@ -285,14 +286,14 @@ pub struct Dialog {
     /// a process Windows needs: red warning, the button says "End anyway", Enter cancels
     pub danger: bool,
     /// Restart: the command line and folder started again after the end
-    pub restart: Option<(String, String)>,
+    pub restart: Option<Relaunch>,
     /// the cancel button: "Wait" for a hung app, else "Cancel"
     pub cancel: &'static str,
 }
 
 #[derive(Clone)]
 pub enum ToastAct {
-    Relaunch(String, String),
+    Relaunch(Relaunch),
 }
 
 #[derive(Clone)]
@@ -1643,7 +1644,7 @@ impl App {
             self.toast_msg(&format!("Ended {ended} of {n} processes of {}; the rest {rest}", job.label), false);
         } else {
             let text = if job.mem >= 1 << 20 { format!("{} ended · freed {}", job.label, model::fmt_mem(job.mem)) } else { format!("{} ended", job.label) };
-            self.toast = Some(Toast { text, code: String::new(), link: job.relaunch.clone().map(|(c, d)| ("Restart".to_string(), ToastAct::Relaunch(c, d))), ok: true, at: Instant::now(), secs: 8 });
+            self.toast = Some(Toast { text, code: String::new(), link: job.relaunch.clone().map(|r| ("Restart".to_string(), ToastAct::Relaunch(r))), ok: true, at: Instant::now(), secs: 8 });
             self.animate(220);
         }
         if ended > 0 && (matches!(self.sel, Some(Sel::Child(_))) || job.count > 0) {
@@ -1678,29 +1679,33 @@ impl App {
             self.toast_msg("Rust Task Manager does not restart itself", false);
             return;
         }
-        let Some((cmd, dir)) = relaunch_info(pid) else {
+        let Some(again) = relaunch_info(pid) else {
             self.toast_msg("Cannot read its command line (run as administrator?)", false);
             return;
         };
+        if let Err(e) = crate::insight::start_check(&again) {
+            self.toast_msg(&e, false);
+            return;
+        }
         job.relaunch = None;
         let risky = (g.kind == procs::Kind::App || g.hung) && self.prefs.ask_end;
         if risky || job.count > 1 {
             let many = if job.count > 1 { format!("All {} of its processes end; only the main one starts again.", job.count) } else { String::new() };
             let body = if risky { format!("{} may have work you have not saved. It will be lost. {many}", job.label).trim_end().to_string() } else { format!("{} runs as {} processes. {many}", job.label, job.count) };
-            self.dialog = Some(Dialog { title: format!("Restart {}?", job.label), body, job, at: Instant::now(), danger: false, restart: Some((cmd, dir)), cancel: if g.hung { "Wait" } else { "Cancel" } });
+            self.dialog = Some(Dialog { title: format!("Restart {}?", job.label), body, job, at: Instant::now(), danger: false, restart: Some(again), cancel: if g.hung { "Wait" } else { "Cancel" } });
             self.dlg_focus = 0;
             self.animate(220);
         } else {
-            self.finish_restart(job, cmd, dir);
+            self.finish_restart(job, again);
         }
     }
 
-    fn finish_restart(&mut self, job: EndJob, cmd: String, dir: String) {
+    fn finish_restart(&mut self, job: EndJob, again: Relaunch) {
         let label = job.label.clone();
         if self.run_end(job) == 0 {
             return;
         }
-        let ok = self.test_or_spawn(&cmd, &dir, 300);
+        let ok = self.test_or_spawn(&again, 300);
         self.toast = Some(Toast { text: if ok { format!("{label} restarted") } else { format!("Could not start {label} again") }, code: String::new(), link: None, ok, at: Instant::now(), secs: 4 });
         self.animate(220);
     }
@@ -1709,7 +1714,7 @@ impl App {
     pub fn dialog_confirm(&mut self) {
         let Some(d) = self.dialog.take() else { return };
         match d.restart {
-            Some((cmd, dir)) => self.finish_restart(d.job, cmd, dir),
+            Some(again) => self.finish_restart(d.job, again),
             None => {
                 self.run_end(d.job);
             }
@@ -1717,15 +1722,15 @@ impl App {
     }
 
     /// Start a command again (after a short wait so the old process is gone).
-    pub fn test_or_spawn(&mut self, cmd: &str, dir: &str, wait_ms: u64) -> bool {
-        if self.test && !cmd.to_lowercase().contains("wt_test") {
-            self.last_action = format!("spawn blocked in test mode: {cmd}");
+    pub fn test_or_spawn(&mut self, again: &Relaunch, wait_ms: u64) -> bool {
+        if self.test && !again.cmd.to_lowercase().contains("wt_test") {
+            self.last_action = format!("spawn blocked in test mode: {}", again.cmd);
             return true;
         }
-        let (cmd, dir) = (cmd.to_string(), dir.to_string());
+        let again = again.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(wait_ms));
-            spawn(&cmd, &dir);
+            let _ = crate::insight::start(&again);
         });
         true
     }
@@ -2434,8 +2439,13 @@ impl App {
             Hit::ToastClose => self.toast = None,
             Hit::Upd(k) => self.upd_click(k),
             Hit::ToastLink => {
-                if let Some(Toast { link: Some((_, ToastAct::Relaunch(c, d))), .. }) = self.toast.take() {
-                    self.test_or_spawn(&c, &d, 0);
+                if let Some(Toast { link: Some((_, ToastAct::Relaunch(r))), .. }) = self.toast.take() {
+                    match crate::insight::start_check(&r) {
+                        Ok(()) => {
+                            self.test_or_spawn(&r, 0);
+                        }
+                        Err(e) => self.toast_msg(&e, false),
+                    }
                 }
             }
             Hit::StSort => self.open_menu(Menu { kind: MenuKind::StartupSort, x: x - 60.0, y: y + 14.0, at: Instant::now(), anchor: None, by: Hit::None }, Some(h)),
@@ -3499,30 +3509,14 @@ pub fn source_label(s: &str) -> &'static str {
 }
 
 /// Command line + working folder to start a process again later.
-fn relaunch_info(pid: u32) -> Option<(String, String)> {
+fn relaunch_info(pid: u32) -> Option<Relaunch> {
     let cmd = procs::command_line(pid)?;
     let path = procs::image_path(pid)?;
     if path.to_lowercase().starts_with(r"c:\windows\") {
         return None;
     }
     let dir = crate::insight::current_dir(pid).unwrap_or_else(|| std::path::Path::new(&path).parent().map(|d| d.display().to_string()).unwrap_or_default());
-    Some((cmd, dir))
-}
-
-fn spawn(cmd: &str, dir: &str) -> bool {
-    use windows::Win32::System::Threading::*;
-    let mut wcmd: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
-    let wdir = wide(dir);
-    let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
-    let mut pi = PROCESS_INFORMATION::default();
-    unsafe {
-        let ok = CreateProcessW(None, Some(windows::core::PWSTR(wcmd.as_mut_ptr())), None, None, false, PROCESS_CREATION_FLAGS(0), None, if dir.is_empty() { PCWSTR::null() } else { PCWSTR(wdir.as_ptr()) }, &si, &mut pi).is_ok();
-        if ok {
-            let _ = CloseHandle(pi.hThread);
-            let _ = CloseHandle(pi.hProcess);
-        }
-        ok
-    }
+    Some(crate::insight::relaunch_of(pid, cmd, dir, path))
 }
 
 /// In test mode only processes whose command line carries the marker "wt_test" may be ended.
