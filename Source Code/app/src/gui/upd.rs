@@ -47,7 +47,7 @@ impl App {
     /// Start the background checks (not in a local build: crate::update::ENABLED; in a test window only with
     /// WT_UPDATE_AS set).
     pub fn upd_schedule(&self) {
-        if !update::ENABLED || (self.test && std::env::var_os("WT_UPDATE_AS").is_none()) {
+        if !update::ENABLED || (self.test && update::test_var("WT_UPDATE_AS").is_none()) {
             return;
         }
         let (st, hw) = (self.upd.clone(), self.hwnd.0 as isize);
@@ -147,7 +147,9 @@ impl App {
         let off = (1.0 - self.spring_in(u.at, motion::POP)) * 12.0;
         let old = self.gfx.push_alpha(alpha);
         let w = W.min(self.w - 24.0);
-        let h = 16.0 + 22.0 + 20.0 + 8.0 + notes.len() as f32 * 22.0 + 10.0 + 32.0 + 16.0;
+        // as administrator there is no Update button: the reason gets its own line above Later
+        let admin = update::elevated();
+        let h = 16.0 + 22.0 + 20.0 + 8.0 + notes.len() as f32 * 22.0 + 10.0 + 32.0 + 16.0 + if admin { 22.0 } else { 0.0 };
         let r = Rect::new(self.w - w - 16.0, self.h - h - 16.0 + off, w, h);
         self.fly_card(r);
         self.hit(r, Hit::Block);
@@ -167,6 +169,11 @@ impl App {
         y += 10.0;
         let row = Rect::new(x0, y, iw, 32.0);
         match &u.phase {
+            _ if admin => {
+                g.text(update::ELEVATED_NOTE, Rect::new(row.x, row.y, row.w, 22.0), Font::Ui, 12.0, 400, Align::Left, t.t2);
+                let lw = g.measure("Later", Font::Ui, 13.0, 400) + 32.0;
+                self.button(Rect::new(row.r() - lw, row.y + 22.0, lw, 32.0), "Later", 0, Btn::Std, false, true, Hit::Upd(1));
+            }
             Phase::Down(f) => {
                 g.text(&format!("Downloading {}%", (f * 100.0).round() as u32), Rect::new(row.x, row.y, row.w, 16.0), Font::Ui, 12.0, 400, Align::Left, t.t2);
                 let bar = Rect::new(row.x, row.y + 22.0, row.w, 4.0);
