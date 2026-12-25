@@ -53,6 +53,7 @@ Function .onInit
   ReadRegStr $R0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}" "DisplayVersion"
   StrCmp $R0 "${VERSION}" 0 init_done
   ReadRegStr $R1 HKCU "Software\${APPID}" "InstallDir"
+  StrCmp $R1 "" init_done
   IfFileExists "$R1\${EXE}" 0 init_done
   Exec '"$R1\${EXE}"'
   Abort
