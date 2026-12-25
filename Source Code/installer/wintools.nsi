@@ -55,6 +55,15 @@ Function .onInit
   ReadRegStr $R1 HKCU "Software\${APPID}" "InstallDir"
   StrCmp $R1 "" init_done
   IfFileExists "$R1\${EXE}" 0 init_done
+  ; the same number but another program file (a build made again): install it
+  !ifdef EXESIZE
+    ClearErrors
+    FileOpen $R2 "$R1\${EXE}" r
+    IfErrors init_done
+    FileSeek $R2 0 END $R3
+    FileClose $R2
+    StrCmp $R3 "${EXESIZE}" 0 init_done
+  !endif
   Exec '"$R1\${EXE}"'
   Abort
   init_done:

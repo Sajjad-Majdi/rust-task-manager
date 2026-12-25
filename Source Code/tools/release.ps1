@@ -30,7 +30,7 @@ foreach ($a in $apps) {
   & cargo @cargoArgs
   if ($LASTEXITCODE -ne 0) { Pop-Location; throw "cargo build failed in $($a.Dir)" }
   Pop-Location
-  $bin = Join-Path $pkg "target\release"
+  $bin = if ($env:CARGO_TARGET_DIR) { Join-Path $env:CARGO_TARGET_DIR "release" } else { Join-Path $pkg "target\release" }
   $stage = Join-Path $env:TEMP ("wt-stage-" + $a.Dir)
   Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
   New-Item -ItemType Directory -Force $stage | Out-Null
@@ -38,7 +38,7 @@ foreach ($a in $apps) {
   Copy-Item (Join-Path $bin $a.Cli) $stage
   Copy-Item (Join-Path $src "installer\LICENSES.txt") $stage
   $setup = Join-Path $out ("{0}-{1}-setup.exe" -f $a.File, $Version)
-  & $nsis /V2 "/DVERSION=$Version" "/DSTAGE=$stage" "/DOUTFILE=$setup" "/DAPPID=$($a.Id)" "/DAPPNAME=$($a.Name)" `
+  & $nsis /V2 "/DVERSION=$Version" "/DEXESIZE=$((Get-Item (Join-Path $stage $a.Exe)).Length)" "/DSTAGE=$stage" "/DOUTFILE=$setup" "/DAPPID=$($a.Id)" "/DAPPNAME=$($a.Name)" `
       "/DEXE=$($a.Exe)" "/DCLI=$($a.Cli)" "/DOLDEXE=$($a.OldExe)" "/DOLDNAME=$($a.OldName)" "/DICON=$(Join-Path $src ('installer\' + $a.Icon))" (Join-Path $src "installer\wintools.nsi")
   if ($LASTEXITCODE -ne 0) { throw "makensis failed for $($a.Name)" }
   Copy-Item (Join-Path $bin $a.Exe) (Join-Path $out ("{0}-{1}-portable.exe" -f $a.File, $Version)) -Force

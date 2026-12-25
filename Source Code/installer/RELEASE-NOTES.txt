@@ -1,4 +1,9 @@
-Rust Task Manager 0.2.11: a fast Task Manager for Windows 10/11.
+Rust Task Manager 0.2.12: a fast Task Manager for Windows 10/11.
+
+New in 0.2.12
+- Updates are signed now: only an update made by us is installed.
+- Set as default uses a protected copy of the app, and Restart opens apps with their normal rights.
+- Safer setup.
 
 New in 0.2.10
 - Built-in updates. When a new version is out, a card shows what changed with Update and Later;
